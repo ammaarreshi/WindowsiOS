@@ -128,7 +128,8 @@ static const SvcDisable kDisabledServices[] = {
     {u"OFFSYS\\ControlSet001\\Services\\wuauserv", "wuauserv"},
     {u"OFFSYS\\ControlSet001\\Services\\UsoSvc", "UsoSvc"},
     {u"OFFSYS\\ControlSet001\\Services\\WaaSMedicSvc", "WaaSMedicSvc"},
-    {u"OFFSYS\\ControlSet001\\Services\\DoSvc", "DoSvc"},
+    /* DoSvc intentionally NOT disabled: it is the Microsoft Store's download engine;
+       disabling it makes every Store install fail with 0x80004002. */
     {u"OFFSYS\\ControlSet001\\Services\\XblAuthManager", "XblAuthManager"},
     {u"OFFSYS\\ControlSet001\\Services\\XblGameSave", "XblGameSave"},
     {u"OFFSYS\\ControlSet001\\Services\\XboxNetApiSvc", "XboxNetApiSvc"},
