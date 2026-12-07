@@ -101,7 +101,29 @@ $(IB)/libwinvm.a: $(IOS_OBJ)
 
 ios-lib: $(IB)/libwinvm.a
 
+# Freestanding ARM64 Windows helper used by scripts/optimize_windows_lite.py for offline registry
+# edits in WinPE. Needs Homebrew llvm + lld (brew install llvm lld). Import libraries for the
+# handful of kernel32/advapi32 functions it calls are generated with llvm-dlltool, so no Windows SDK.
+LLVM_BIN ?= /opt/homebrew/opt/llvm/bin
+LLD_LINK ?= /opt/homebrew/bin/lld-link
+WH = $(B)/winhelper
+$(WH)/kernel32.def:
+	@mkdir -p $(WH)
+	printf 'LIBRARY kernel32.dll\nEXPORTS\n  ExitProcess\n  GetCurrentProcess\n  GetStdHandle\n  WriteFile\n' > $@
+$(WH)/advapi32.def:
+	@mkdir -p $(WH)
+	printf 'LIBRARY advapi32.dll\nEXPORTS\n  AdjustTokenPrivileges\n  LookupPrivilegeValueW\n  OpenProcessToken\n  RegCloseKey\n  RegCreateKeyExW\n  RegOpenKeyExW\n  RegSetValueExW\n' > $@
+$(WH)/%.lib: $(WH)/%.def
+	$(LLVM_BIN)/llvm-dlltool -m arm64 -d $< -l $@
+$(B)/opt_hive_arm64.exe: tools/opt_hive_arm64.c $(WH)/kernel32.lib $(WH)/advapi32.lib
+	$(LLVM_BIN)/clang --target=aarch64-pc-windows-msvc -ffreestanding -fno-builtin -fno-stack-protector \
+	  -mstack-probe-size=1048576 -O2 -Wall -c $< -o $(WH)/opt_hive_arm64.o
+	$(LLD_LINK) /machine:arm64 /subsystem:console /entry:mainCRTStartup /nodefaultlib /out:$@ \
+	  $(WH)/opt_hive_arm64.o $(WH)/kernel32.lib $(WH)/advapi32.lib
+
+win-tools: $(B)/opt_hive_arm64.exe
+
 clean:
 	rm -rf $(B)
 
-.PHONY: all test-core ios-lib clean
+.PHONY: all test-core ios-lib win-tools clean

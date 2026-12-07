@@ -7,7 +7,8 @@ from `work/windows11.img` using offline WinPE DISM + offline Registry Hive surge
 Eliminates:
   - 35+ inbox UWP consumer bloat apps + Widgets WebView2 (`Client.WebExperience`)
   - Windows Defender real-time AV (`MsMpEng.exe`, `WdFilter.sys`, `Sense`, `SecurityHealthService`)
-  - Windows Update / Store background auto-updaters (`TiWorker.exe`, `UsoSvc`, `wuauserv`, `DoSvc`)
+  - Windows Update / Store background auto-updaters (`TiWorker.exe`, `UsoSvc`, `wuauserv`); `DoSvc` is
+    kept (Store downloads need it) with P2P off
   - `SysMain` (Superfetch), `WSearch` (`SearchIndexer.exe`), `DiagTrack` telemetry, `CompatTelRunner`, `WinSAT`
   - KVA Shadow & Spectre MMU page-table trampolines (`FeatureSettingsOverride=3`)
   - CPU-rendered `dwm.exe` Mica/Acrylic Gaussian blur & window/taskbar animations (keeps ClearType crisp fonts!)
@@ -21,6 +22,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from winsrc import WinSource  # ESD or ISO install media
 
 ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / "work"
@@ -103,15 +107,19 @@ OPT_SYS_REG = r"""Windows Registry Editor Version 5.00
 [HKEY_LOCAL_MACHINE\OFFSYS\ControlSet001\Services\WbioSrvc]
 "Start"=dword:00000004
 
-; --- Disable Background Windows Update & Delivery Optimization ---
+; --- Disable Background Windows Update ---
 [HKEY_LOCAL_MACHINE\OFFSYS\ControlSet001\Services\wuauserv]
 "Start"=dword:00000004
 [HKEY_LOCAL_MACHINE\OFFSYS\ControlSet001\Services\UsoSvc]
 "Start"=dword:00000004
 [HKEY_LOCAL_MACHINE\OFFSYS\ControlSet001\Services\WaaSMedicSvc]
 "Start"=dword:00000004
+; Keep Delivery Optimization (Windows default: Automatic, delayed). It is the Microsoft
+; Store's download engine - disabled, every Store/winget msstore install fails with 0x80004002
+; (E_NOINTERFACE). P2P is turned off by policy below (DODownloadMode=0).
 [HKEY_LOCAL_MACHINE\OFFSYS\ControlSet001\Services\DoSvc]
-"Start"=dword:00000004
+"Start"=dword:00000002
+"DelayedAutostart"=dword:00000001
 
 ; --- Disable Xbox Background Services ---
 [HKEY_LOCAL_MACHINE\OFFSYS\ControlSet001\Services\XblAuthManager]
@@ -151,6 +159,9 @@ OPT_SOFT_REG = r"""Windows Registry Editor Version 5.00
 
 [HKEY_LOCAL_MACHINE\OFFSOFT\Policies\Microsoft\WindowsStore]
 "AutoDownload"=dword:00000002
+; Delivery Optimization: plain HTTP downloads from Microsoft only, no peer-to-peer upload/download
+[HKEY_LOCAL_MACHINE\OFFSOFT\Policies\Microsoft\Windows\DeliveryOptimization]
+"DODownloadMode"=dword:00000000
 
 ; --- Disable Cloud Content, Consumer App Silent Installs, Widgets, Copilot, Telemetry ---
 [HKEY_LOCAL_MACHINE\OFFSOFT\Policies\Microsoft\Windows\CloudContent]
@@ -447,7 +458,7 @@ def build_opt_winpe():
         stage = WORK / "_stage_opt_pe"
         shutil.rmtree(stage, ignore_errors=True)
         stage.mkdir(parents=True, exist_ok=True)
-        run(["/opt/homebrew/bin/wimlib-imagex", "extract", ESD, "1", "/efi", "/boot", "/bootmgr.efi", f"--dest-dir={stage}"])
+        SRC.extract_boot_files(stage)
         for item in stage.iterdir():
             dest = pe_root / item.name
             if item.is_dir():
@@ -457,7 +468,7 @@ def build_opt_winpe():
 
         boot_wim = pe_root / "sources" / "boot.wim"
         boot_wim.parent.mkdir(parents=True, exist_ok=True)
-        run(["/opt/homebrew/bin/wimlib-imagex", "export", ESD, "2", boot_wim, "--compress=none", "--boot"])
+        SRC.export_winpe(boot_wim, "none")
 
         files = {
             "startnet.cmd": STARTNET_CMD,
@@ -530,8 +541,8 @@ def run_winpe_optimizer():
 def main():
     if not SRC_IMG.exists():
         sys.exit(f"Missing {SRC_IMG}")
-    if not ESD.exists():
-        sys.exit(f"Missing {ESD}")
+    global SRC
+    SRC = WinSource(WORK, ESD)
     if not WINVM.exists():
         sys.exit(f"Missing {WINVM}")
 
