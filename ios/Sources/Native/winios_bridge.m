@@ -366,8 +366,47 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     [self startConfiguredVMInDirectory:dir];
 }
 
+/* Grow the virtual NVMe disk on request.
+ * The emulator sizes the disk from the image file's length (host/disk.c), so making windows11.img
+ * longer gives Windows a bigger disk on the next boot; Windows' Disk Management can then extend C:.
+ * iOS gives no way to resize a file in the app container from the Mac, so the Mac drops
+ *     Documents/Machines/Win11/grow_disk_gb.txt   (e.g. "128")
+ * and this runs before the disk is opened. The file stays sparse (ftruncate only adds a hole), so
+ * phone storage is only consumed as Windows writes. It never shrinks a disk. The outcome is written
+ * to grow_disk_result.txt and the request file is removed once handled. */
+- (void)growDiskIfRequestedInDirectory:(NSString *)dir {
+    NSString *req = [dir stringByAppendingPathComponent:@"grow_disk_gb.txt"];
+    NSString *res = [dir stringByAppendingPathComponent:@"grow_disk_result.txt"];
+    NSString *text = [NSString stringWithContentsOfFile:req encoding:NSUTF8StringEncoding error:nil];
+    if (!text) return;
+    long long gb = [[text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] longLongValue];
+    NSString *disk = [dir stringByAppendingPathComponent:@"windows11.img"];
+    NSString *msg;
+    struct stat st;
+    if (gb < 1 || gb > 2048) {
+        msg = [NSString stringWithFormat:@"ignored: invalid size '%@' (1-2048 GB)", text];
+    } else if (stat(disk.fileSystemRepresentation, &st) != 0) {
+        msg = @"failed: windows11.img not found";
+    } else {
+        uint64_t want = (uint64_t)gb << 30;
+        if ((uint64_t)st.st_size >= want) {
+            msg = [NSString stringWithFormat:@"unchanged: disk is already %llu bytes (requested %lld GB)",
+                   (unsigned long long)st.st_size, gb];
+        } else if (truncate(disk.fileSystemRepresentation, (off_t)want) != 0) {
+            msg = [NSString stringWithFormat:@"failed: truncate errno %d (%s)", errno, strerror(errno)];
+        } else {
+            msg = [NSString stringWithFormat:@"grown: %llu -> %llu bytes (%lld GB)",
+                   (unsigned long long)st.st_size, (unsigned long long)want, gb];
+        }
+    }
+    [msg writeToFile:res atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [[NSFileManager defaultManager] removeItemAtPath:req error:nil];
+    NSLog(@"[winios] grow disk: %@", msg);
+}
+
 - (void)startConfiguredVMInDirectory:(NSString *)dir {
     if (_vmRunning) return;
+    [self growDiskIfRequestedInDirectory:dir];
     [self configureAudioSessionAndMicPermission];
 
     WinIosDualMapping jit = winios_jit_mapping();
