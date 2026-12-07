@@ -92,6 +92,16 @@ final class VMViewModel: ObservableObject {
     private var didAutoLaunchAttempt = false
     private var oauthPollTimer: Timer? = nil
 
+    // Boot from the home-screen icon. iOS 26/27 TXM only allows JIT while a debugger
+    // is attached (CS_DEBUGGED), so the app can't enable it alone. Instead it watches for any
+    // debugger - StikDebug on the phone, or launch_on_duo.sh / LLDB from a Mac - and the
+    // moment one is attached it runs the JIT handshake and boots. It also asks StikDebug once.
+    private var jitWatchTimer: Timer? = nil
+    private var jitWatchTicks = 0
+    private var didAutoRequestStikDebug = false
+    private var autoBootedAfterJIT = false
+    private var stikDebugMissing = false
+
     init() {
         let bridge = WinIOSBridge.shared
         bridge.installTrapGuard()
@@ -104,6 +114,42 @@ final class VMViewModel: ObservableObject {
         startOAuthPoller()
         Task { @MainActor [weak self] in
             self?.onAppBecameActive()
+        }
+        startJITWatch()
+    }
+
+    /// Every second until Windows is booting: acquire JIT as soon as a debugger is attached, then boot.
+    private func startJITWatch() {
+        jitWatchTimer?.invalidate()
+        jitWatchTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
+            Task { @MainActor in
+                guard let self else { timer.invalidate(); return }
+                let b = WinIOSBridge.shared
+                if b.isVMRunning || b.isUnpacking {          // booted (or unpacking a new image): done
+                    timer.invalidate(); self.jitWatchTimer = nil
+                    self.syncFromBridge()
+                    return
+                }
+                if b.isJITLive {
+                    if !self.autoBootedAfterJIT && b.hasProvisionedMachine() {
+                        self.autoBootedAfterJIT = true
+                        self.startOrRetry()
+                    }
+                    return
+                }
+                if b.isDebuggerAttached {
+                    _ = b.tryAcquireJIT(true)                 // debugger services the BRK handshake
+                    self.syncFromBridge()
+                    return
+                }
+                self.jitWatchTicks += 1
+                // Give launch_on_duo.sh a moment, then ask StikDebug once.
+                if self.jitWatchTicks == 3 && !self.didAutoRequestStikDebug &&
+                    UIApplication.shared.applicationState == .active {
+                    self.didAutoRequestStikDebug = true
+                    self.requestStikDebugJIT()
+                }
+            }
         }
     }
 
@@ -229,6 +275,12 @@ final class VMViewModel: ObservableObject {
         unpackProgress = b.unpackProgress
         jitStatusText = b.jitStatusText
         vmStatusText = b.vmStatusText
+        if !b.isJITLive && !b.isDebuggerAttached && stikDebugMissing {
+            vmStatusText = "Waiting for JIT: StikDebug isn't installed. Install StikDebug, or attach " +
+                           "from a Mac with scripts/launch_on_duo.sh"
+        } else if !b.isJITLive && b.isDebuggerAttached {
+            vmStatusText = "Debugger attached, enabling JIT..."
+        }
         fbWidth = b.framebufferWidth
         fbHeight = b.framebufferHeight
         presentedFrames = b.presentedFrames
@@ -272,7 +324,12 @@ final class VMViewModel: ObservableObject {
             }
         }
         if let url = URL(string: urlStr) {
-            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            UIApplication.shared.open(url, options: [:]) { [weak self] opened in
+                Task { @MainActor in
+                    self?.stikDebugMissing = !opened          // false = no app handles stikjit://
+                    self?.syncFromBridge()
+                }
+            }
         }
     }
 }
