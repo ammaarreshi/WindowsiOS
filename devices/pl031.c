@@ -7,8 +7,23 @@
 
 static const uint8_t pl031_id[8] = {0x31, 0x10, 0x14, 0x00, 0x0d, 0xf0, 0x05, 0xb1};
 
+/* The RTC counts host *local* time, not UTC (QEMU's "-rtc base=localtime").
+ * Windows treats the hardware clock as local time (RealTimeIsUniversal=0), so a UTC RTC made the
+ * guest show UTC as if it were Eastern (5 h fast). The UTC offset comes from the host's current
+ * time zone (the iPhone's/Mac's setting, DST included), re-read on every access so a DST change
+ * while running is picked up. Set WINVM_RTC_UTC=1 to restore the old UTC behaviour. */
+static int64_t host_base(void) {
+    time_t t = time(NULL);
+    static int utc = -1;
+    if (utc < 0) utc = getenv("WINVM_RTC_UTC") != NULL;
+    if (utc) return (int64_t)t;
+    struct tm lt;
+    localtime_r(&t, &lt);
+    return (int64_t)t + (int64_t)lt.tm_gmtoff;
+}
+
 static uint32_t now(HvPl031 *r) {
-    return (uint32_t)((int64_t)time(NULL) + r->offset);
+    return (uint32_t)(host_base() + r->offset);
 }
 
 static void update(HvPl031 *r) {
@@ -44,7 +59,7 @@ static void pl031_write(void *opaque, uint64_t off, uint64_t v, unsigned size) {
     HvPl031 *r = opaque;
     switch (off) {
     case 0x04: r->mr = (uint32_t)v; hv_pl031_tick(r); break;
-    case 0x08: r->offset = (int64_t)(uint32_t)v - (int64_t)time(NULL); break;
+    case 0x08: r->offset = (int64_t)(uint32_t)v - host_base(); break;
     case 0x10: r->imsc = (uint32_t)v & 1; break;
     case 0x1c: r->ris &= ~((uint32_t)v & 1); break;
     default: break;
