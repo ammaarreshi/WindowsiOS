@@ -34,7 +34,12 @@ read -r PID CORE_ID < <(/opt/homebrew/bin/python3 -c "
 import json
 d = json.load(open('$LAUNCH_JSON'))
 pid = d['result']['process']['processIdentifier']
-cid = d.get('result', {}).get('device', {}).get('identifier') or 'FB6341E2-5109-505C-9A11-CFF7BE9973C3'
+# Newer devicectl reports result.deviceIdentifier; the old fallback was the author's
+# own CoreDevice UUID, which can't exist on another Mac.
+r = d.get('result', {})
+cid = r.get('deviceIdentifier') or r.get('device', {}).get('identifier')
+if not cid:
+    raise SystemExit('could not find the CoreDevice identifier in ' + '$LAUNCH_JSON')
 print(pid, cid)
 ")
 
